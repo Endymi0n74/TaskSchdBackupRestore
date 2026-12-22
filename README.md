@@ -212,6 +212,14 @@ Il lit la version dans `src-tauri/tauri.conf.json`, reconstruit
 affiche les empreintes SHA-256. Le dossier `release/` n'est pas versionné : il est joint à la
 release GitHub.
 
+Avant d'assembler, il vérifie que la version concorde partout (`tools\check-version.ps1` :
+`Cargo.toml` et `Cargo.lock`, `tauri.conf.json`, CHANGELOG, guide et README) et **s'arrête**
+au moindre écart ; le même contrôle tourne en CI. Pour le lancer seul :
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-version.ps1
+```
+
 ## Test réel de bout en bout
 
 Un test `#[ignore]` exécute le flux complet contre le **vrai** scheduler Windows (COM) :
@@ -244,8 +252,8 @@ cargo test e2e_export_zip_aes_then_reimport -- --ignored --nocapture
 | `src-tauri/` | Application Tauri 2 : commandes (`commands.rs`), archives ZIP/AES (`archive.rs`), helper d'élévation (`helper.rs`), logs (`app_log.rs`) |
 | `ui/` | Frontend statique HTML/CSS/JS (sans framework) ; palettes dans `ui/themes/` (`legacy` = publié, `navy` = variante locale) |
 | `dist/` | Livraison : `TaskSchdBackupRestoreGui.exe`, `TaskSchdBackupRestore.exe`, assistants `.cmd`, `Guide-TaskSchdBackupRestore.pdf` + `Memo-motifs.pdf` + sources du guide (`guide/`, captures et scripts) |
-| `tools/` | Scripts de maintenance : générateur d'icône (`make_icon.py`), assemblage des artefacts de release (`make-release.ps1`), thème de l'interface (`select-theme.ps1`), fraîcheur et régénération du guide PDF (`guide-pdf.ps1`) |
-| `.github/workflows/` | Intégration continue : `ci.yml` (tests des deux crates à chaque *push*), `guide-pdf.yml` (guide PDF régénéré et contrôlé) |
+| `tools/` | Scripts de maintenance : générateur d'icône (`make_icon.py`), assemblage des artefacts de release (`make-release.ps1`), thème de l'interface (`select-theme.ps1`), cohérence des versions (`check-version.ps1`), fraîcheur et régénération du guide PDF (`guide-pdf.ps1`) |
+| `.github/workflows/` | Intégration continue : `ci.yml` (contrôle des versions et tests des deux crates à chaque *push*), `guide-pdf.yml` (guide PDF régénéré et contrôlé) |
 
 ## Licence
 

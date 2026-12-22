@@ -1,5 +1,17 @@
 # Changelog
 
+## Non publié
+
+### Outillage
+
+- **Contrôle de cohérence des versions** : `tools/check-version.ps1` vérifie que
+  le numéro de version concorde entre `engine/Cargo.toml`, `src-tauri/Cargo.toml`,
+  les deux `Cargo.lock`, `src-tauri/tauri.conf.json`, la première section
+  versionnée du `CHANGELOG.md`, `dist/guide/guide.html`,
+  `dist/guide/memo-motifs.html` et les deux README (code de sortie 4 en cas
+  d'écart). Le contrôle tourne en CI (`ci.yml`) et `tools/make-release.ps1`
+  refuse d'assembler une release en cas d'écart.
+
 ## 1.4.1 — 2026-12-22
 
 ### Corrections

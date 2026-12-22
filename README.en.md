@@ -204,6 +204,14 @@ It reads the version from `src-tauri/tauri.conf.json`, rebuilds
 Windows — and displays the SHA-256 fingerprints. The `release/` folder is not versioned:
 it is attached to the GitHub release.
 
+Before assembling, it checks that the version matches everywhere (`tools\check-version.ps1`:
+`Cargo.toml` and `Cargo.lock` files, `tauri.conf.json`, CHANGELOG, guide and READMEs) and
+**stops** on any mismatch; the same check runs in CI. To run it alone:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-version.ps1
+```
+
 ## Real end-to-end test
 
 A `#[ignore]` test runs the complete flow against the **real** Windows scheduler (COM):
@@ -236,8 +244,8 @@ cargo test e2e_export_zip_aes_then_reimport -- --ignored --nocapture
 | `src-tauri/` | Tauri 2 application: commands (`commands.rs`), ZIP/AES archives (`archive.rs`), elevation helper (`helper.rs`), logs (`app_log.rs`) |
 | `ui/` | static HTML/CSS/JS frontend (no framework) ; palettes in `ui/themes/` (`legacy` = published, `navy` = local variant) |
 | `dist/` | Delivery: `TaskSchdBackupRestoreGui.exe`, `TaskSchdBackupRestore.exe`, `.cmd` helpers, `Guide-TaskSchdBackupRestore.pdf` + `Memo-motifs.pdf` + guide sources (`guide/`, screenshots and scripts) |
-| `tools/` | Maintenance scripts: icon generator (`make_icon.py`), release artifact assembly (`make-release.ps1`), interface theme (`select-theme.ps1`), PDF guide freshness and regeneration (`guide-pdf.ps1`) |
-| `.github/workflows/` | Continuous integration: `ci.yml` (tests of both crates on every *push*), `guide-pdf.yml` (PDF guide regenerated and checked) |
+| `tools/` | Maintenance scripts: icon generator (`make_icon.py`), release artifact assembly (`make-release.ps1`), interface theme (`select-theme.ps1`), version consistency (`check-version.ps1`), PDF guide freshness and regeneration (`guide-pdf.ps1`) |
+| `.github/workflows/` | Continuous integration: `ci.yml` (version consistency and tests of both crates on every *push*), `guide-pdf.yml` (PDF guide regenerated and checked) |
 
 ## License
 

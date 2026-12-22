@@ -46,6 +46,17 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
+# --- 0 bis. Garde-fou de version -------------------------------------------
+# La version doit concorder partout (Cargo.toml/Cargo.lock, tauri.conf.json,
+# CHANGELOG, guide, README) : un oubli lors d'une montee de version bloquerait
+# la release, dont le nom de dossier et d'archive vient de tauri.conf.json.
+$global:LASTEXITCODE = 0
+& (Join-Path $PSScriptRoot 'check-version.ps1')
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Arret : les versions ne concordent pas (voir ci-dessus)."
+    exit 1
+}
+
 $dist = (Resolve-Path $Dist).Path
 
 # Version unique du projet (src-tauri/tauri.conf.json, cf. AGENTS.md)
