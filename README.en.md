@@ -173,11 +173,8 @@ palettes live in `ui/themes/` and `ui/index.html` activates only one of them:
 | Stylesheet | Role |
 |---|---|
 | [`ui/themes/legacy.css`](ui/themes/legacy.css) | **published theme** — historical palette, active by default |
-| [`ui/themes/navy.css`](ui/themes/navy.css) | local variant (navy blue / orange), not published |
 
 ```powershell
-# Local variant in the interface (then rebuild to embed it)
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\select-theme.ps1 -Action Set -Theme navy
 
 # Active theme
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\select-theme.ps1 -Action Status
