@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.4.0 — 2026-12-22 (mise à jour)
+## 1.4.1 — 2026-12-22
 
 ### Corrections
 
@@ -58,6 +58,10 @@
 ### Documentation
 
 - Guide PDF régénéré (formulation de `--yes`).
+
+### Livraison
+
+- Version 1.4.1 (moteur, interface, `tauri.conf.json`, guide, README) ; binaires de `dist/` et PDF régénérés.
 
 ## 1.4.0 — 2026-11-11
 
