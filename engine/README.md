@@ -76,12 +76,15 @@ bugs réels ont été trouvés et corrigés à cette occasion :
   ecriture** : une tache deja identique sur la cible est classee
   `SkipIdentical` avant toute resolution de mot de passe ou de mapping
   utilisateur.
-- **Mapping utilisateur uniquement quand aucune autre validation
-  n'existe** : les taches `TASK_LOGON_PASSWORD` sont validees par Windows
-  lui-meme au moment de `RegisterTask` (echec HRESULT traduit
-  explicitement) ; le mapping explicite (`--user-map`/fichier de reponses)
-  n'est donc requis que pour S4U et les jetons interactifs, qui n'ont pas
-  cette seconde chance.
+- **Mapping utilisateur explicite applique partout, bloquant seulement
+  quand aucune autre validation n'existe** : le mapping fourni
+  (`--user-map`/fichier de reponses) remplace le compte source pour tous
+  les types de connexion, y compris `TASK_LOGON_PASSWORD` (le mot de passe
+  est alors cherche pour le compte cible). Sans mapping, les taches
+  `TASK_LOGON_PASSWORD` sont validees par Windows lui-meme au moment de
+  `RegisterTask` (echec HRESULT traduit explicitement) ; seuls S4U et les
+  jetons interactifs bloquent « Utilisateur non mappe », faute de seconde
+  chance.
 - **Code de sortie** : 0 si tout a reussi, 1 si des taches sont bloquees
   (conflit/mot de passe/mapping) sans qu'aucune ecriture tentee n'ait
   echoue, 2 si toutes les ecritures tentees ont echoue ou en cas d'erreur
@@ -194,7 +197,8 @@ Options frequentes :
   compte cible ;
 - `--skip-password-tasks` : ignore (sans bloquer) les taches dont le mot de
   passe n'est pas fourni ;
-- `--yes` : repond oui par defaut aux questions non bloquantes.
+- `--yes` : mode non interactif (aucune question posee ; les taches non
+  resolues restent bloquees).
 
 Des assistants interactifs (`export.cmd`, `import.cmd`, `validate.cmd`) sont
 fournis dans `dist/` : ils posent les questions, executent et conservent le

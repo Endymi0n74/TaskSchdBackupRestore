@@ -292,7 +292,15 @@ pub fn run_elevated_import(
         return Err(format!("impossible d'écrire le fichier de réponses : {e}"));
     }
 
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            // Le fichier de réponses contient les mots de passe : ne jamais
+            // le laisser derrière soi quand l'élévation ne peut pas aboutir.
+            cleanup(&answers_path, &result_path);
+            return Err(format!("exécutable courant introuvable : {e}"));
+        }
+    };
     let params = elevated_params(Path::new(dir), &answers_path, &result_path, target_folder);
 
     let spawn = spawn_elevated_and_wait(&exe, &params);
@@ -614,6 +622,11 @@ mod tests {
             .user_map
             .insert("OLDPC\\bob".to_string(), "NEWPC\\bob".to_string());
         decisions.skip_tasks.push("\\SkipMe".to_string());
+        // Conflit laissé en attente (chaîne vide) : ne doit pas être transmis
+        // comme un « skip » silencieux.
+        decisions
+            .conflicts
+            .insert("\\EnAttente".to_string(), String::new());
         decisions.action_overrides.insert(
             "\\Backup\\Nightly".to_string(),
             taskschdbackuprestore::action::ActionOverride {
@@ -635,6 +648,10 @@ mod tests {
             answers.conflict_decisions.get("\\A"),
             Some(ConflictDecision::Overwrite)
         ));
+        assert!(
+            !answers.conflict_decisions.contains_key("\\EnAttente"),
+            "un conflit laissé en attente ne doit pas devenir un skip"
+        );
         assert_eq!(
             answers.user_map.get("OLDPC\\bob").map(String::as_str),
             Some("NEWPC\\bob")

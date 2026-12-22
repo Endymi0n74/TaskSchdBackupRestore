@@ -42,18 +42,23 @@ impl PasswordResolver {
     /// Construit un resolveur a partir des sources statiques disponibles
     /// (fichier de mots de passe, fichier de reponses) et indique si une
     /// invite interactive est autorisee en dernier recours.
+    ///
+    /// Le fichier de mots de passe (option explicite `--password-file`) prime
+    /// sur le fichier de reponses, comme `--user-map` prime sur son
+    /// `user_map` : un fichier de reponses reutilise reste ainsi surchargeable
+    /// sans etre modifie.
     pub fn new(
         password_file: Option<HashMap<String, String>>,
         answer_file_passwords: Option<HashMap<String, String>>,
         allow_interactive: bool,
     ) -> Self {
         let mut static_sources = HashMap::new();
-        if let Some(m) = password_file {
+        if let Some(m) = answer_file_passwords {
             for (k, v) in m {
                 static_sources.insert(k.to_lowercase(), v);
             }
         }
-        if let Some(m) = answer_file_passwords {
+        if let Some(m) = password_file {
             for (k, v) in m {
                 static_sources.insert(k.to_lowercase(), v);
             }
@@ -113,14 +118,19 @@ mod tests {
     }
 
     #[test]
-    fn answer_file_overrides_nothing_missing_in_password_file() {
+    fn answer_file_completes_password_file_sans_l_ecraser() {
         let mut pf = HashMap::new();
-        pf.insert("a".to_string(), "1".to_string());
+        pf.insert("A".to_string(), "1".to_string());
         let mut af = HashMap::new();
-        af.insert("b".to_string(), "2".to_string());
+        af.insert("a".to_string(), "2".to_string());
+        af.insert("b".to_string(), "3".to_string());
         let resolver = PasswordResolver::new(Some(pf), Some(af), false);
-        assert_eq!(resolver.lookup_static("a"), Some("1".to_string()));
-        assert_eq!(resolver.lookup_static("b"), Some("2".to_string()));
+        assert_eq!(
+            resolver.lookup_static("a"),
+            Some("1".to_string()),
+            "le fichier de mots de passe explicite prime sur le fichier de reponses"
+        );
+        assert_eq!(resolver.lookup_static("B"), Some("3".to_string()));
     }
 
     #[test]

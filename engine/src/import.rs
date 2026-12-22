@@ -18,7 +18,7 @@ use crate::model::{
     ConflictPolicy, ExecutionReport, ImportAction, LogonType, Manifest, TaskRecord,
 };
 use crate::password::PasswordResolver;
-use crate::scheduler::TaskSchedulerApi;
+use crate::scheduler::{TaskAuthInfo, TaskSchedulerApi};
 use crate::wizard::Interactor;
 
 /// Une ligne de plan enrichie des informations necessaires a l'ecriture
@@ -445,35 +445,47 @@ pub fn build_plan(
             }
         };
 
-        // 4. Resolution de l'utilisateur cible, uniquement pour les logon
-        // types qui n'ont aucune autre occasion de detecter un compte absent.
+        // 4. Resolution de l'utilisateur cible. Le mapping explicite
+        // (`--user-map` ou fichier de reponses) s'applique a **tous** les
+        // types de connexion, y compris TASK_LOGON_PASSWORD : c'est lui qui
+        // permet de fournir le mot de passe du compte cible (`NEWPC\user=...`)
+        // quand la machine a change. Pour les logon types sans secret stocke
+        // (S4U, jeton interactif), qui n'ont aucune autre occasion de detecter
+        // un compte absent, un utilisateur non mappe est demande ou bloque ;
+        // les taches TASK_LOGON_PASSWORD restent validees par Windows au
+        // moment de RegisterTask.
         let mut target_user = record.user_id.clone();
         if let Some(source_user) = &record.user_id {
-            if needs_mapping_check(record.logon_type) && !is_well_known_account(source_user) {
+            if !is_well_known_account(source_user) {
                 if let Some(mapped) = options
                     .user_map
                     .get(source_user)
                     .or_else(|| answer_user_map.get(source_user))
                 {
                     target_user = Some(mapped.clone());
-                } else if let Some(mapped) = interactor.ask_user_mapping(source_user, &target_path)
-                {
-                    target_user = Some(mapped);
-                } else {
-                    push_and_continue!(ImportAction::UserUnmapped {
-                        source_user: source_user.clone()
-                    });
+                } else if needs_mapping_check(record.logon_type) {
+                    if let Some(mapped) = interactor.ask_user_mapping(source_user, &target_path) {
+                        target_user = Some(mapped);
+                    } else {
+                        push_and_continue!(ImportAction::UserUnmapped {
+                            source_user: source_user.clone()
+                        });
+                    }
                 }
             }
         }
 
         // 5. Resolution du mot de passe si le logon type en necessite un.
+        // `lookup_static` d'abord : une invite n'est posee que s'il n'a rien
+        // trouve (un `or` evaluerait l'invite dans tous les cas, meme quand
+        // le fichier de mots de passe fournit deja le secret).
         let mut password = None;
         if record.requires_password() {
             let user_for_pw = target_user.clone().unwrap_or_default();
-            password = resolver
-                .lookup_static(&user_for_pw)
-                .or(resolver.prompt_interactive(&user_for_pw, &record.path)?);
+            password = match resolver.lookup_static(&user_for_pw) {
+                Some(found) => Some(found),
+                None => resolver.prompt_interactive(&user_for_pw, &target_path)?,
+            };
             if password.is_none() {
                 if options.skip_password_tasks {
                     push_and_continue!(ImportAction::SkippedByChoice);
@@ -532,7 +544,7 @@ pub fn execute_plan_with_undo(
     undo_dir: Option<&Path>,
 ) -> Result<ExecutionReport> {
     let mut report = ExecutionReport::default();
-    let mut sauvegardes: Vec<(String, String, String)> = Vec::new();
+    let mut sauvegardes: Vec<Sauvegarde> = Vec::new();
 
     if !dry_run && plan.iter().any(|p| p.action.is_writing()) && !scheduler.has_write_privileges() {
         return Err(BackupError::AccessDenied {
@@ -555,8 +567,13 @@ pub fn execute_plan_with_undo(
                 if item.action == ImportAction::Update {
                     if let Some(dir) = undo_dir {
                         match sauvegarder_tache(scheduler, dir, &item.target_path) {
-                            Ok((fichier, xml)) => {
-                                sauvegardes.push((item.target_path.clone(), fichier, xml));
+                            Ok((fichier, xml, auth)) => {
+                                sauvegardes.push(Sauvegarde {
+                                    path: item.target_path.clone(),
+                                    fichier,
+                                    xml,
+                                    auth,
+                                });
                             }
                             Err(e) => {
                                 report.failed.push((
@@ -626,7 +643,7 @@ pub fn execute_plan_with_undo(
     // archive valide, donc reimportables telles quelles (`TaskSchdBackupRestore validate`).
     if let (Some(dir), false) = (undo_dir, sauvegardes.is_empty()) {
         match ecrire_manifeste_undo(dir, &sauvegardes) {
-            Ok(()) => report.backed_up = sauvegardes.iter().map(|(_, f, _)| f.clone()).collect(),
+            Ok(()) => report.backed_up = sauvegardes.iter().map(|s| s.fichier.clone()).collect(),
             Err(e) => report.failed.push((
                 dir.display().to_string(),
                 format!("manifeste du dossier d'annulation non ecrit : {e}"),
@@ -637,7 +654,16 @@ pub fn execute_plan_with_undo(
     Ok(report)
 }
 
-/// Copie le XML actuel d'une tache dans `dir` et retourne (nom de fichier, XML).
+/// Une tache ecrasee sauvegardee avant remplacement.
+struct Sauvegarde {
+    path: String,
+    fichier: String,
+    xml: String,
+    auth: TaskAuthInfo,
+}
+
+/// Copie le XML actuel d'une tache dans `dir` et retourne (nom de fichier,
+/// XML, metadonnees d'authentification de la tache ecrasee).
 ///
 /// Le nom suit le codage injectif de l'export (une tache = un fichier) ; en
 /// cas de doublon — deux executions dans le meme dossier — un suffixe
@@ -646,8 +672,15 @@ fn sauvegarder_tache(
     scheduler: &dyn TaskSchedulerApi,
     dir: &Path,
     task: &str,
-) -> Result<(String, String)> {
+) -> Result<(String, String, TaskAuthInfo)> {
     let xml = scheduler.get_task_xml(task)?;
+    // Compte et type de connexion d'origine : sans eux, le dossier
+    // d'annulation reimporte une tache TASK_LOGON_PASSWORD comme une tache
+    // sans secret (TASK_LOGON_NONE, aucun mot de passe demande).
+    let auth = scheduler.get_task_auth_info(task).unwrap_or(TaskAuthInfo {
+        user_id: None,
+        logon_type: LogonType::None,
+    });
     fs::create_dir_all(dir).map_err(|e| BackupError::Io {
         path: dir.display().to_string(),
         source: e,
@@ -663,22 +696,22 @@ fn sauvegarder_tache(
         path: dir.join(&fichier).display().to_string(),
         source: e,
     })?;
-    Ok((fichier, xml))
+    Ok((fichier, xml, auth))
 }
 
 /// Ecrit le `manifest.json` du dossier d'annulation (archive reimportable).
-fn ecrire_manifeste_undo(dir: &Path, sauvegardes: &[(String, String, String)]) -> Result<()> {
+fn ecrire_manifeste_undo(dir: &Path, sauvegardes: &[Sauvegarde]) -> Result<()> {
     let records = sauvegardes
         .iter()
-        .map(|(path, fichier, xml)| TaskRecord {
-            path: path.clone(),
-            xml_file: fichier.clone(),
-            sha256: sha256_hex(xml.as_bytes()),
-            // Type de connexion inconnu ici : le XML sauvegardé porte le
-            // principal d'origine, et une tache a mot de passe redemandera le
-            // secret a la reimportation comme n'importe quelle archive.
-            user_id: None,
-            logon_type: LogonType::None,
+        .map(|s| TaskRecord {
+            path: s.path.clone(),
+            xml_file: s.fichier.clone(),
+            sha256: sha256_hex(s.xml.as_bytes()),
+            // Memes compte et type de connexion que la tache d'origine : une
+            // tache a mot de passe redemandera le secret a la reimportation
+            // comme n'importe quelle archive.
+            user_id: s.auth.user_id.clone(),
+            logon_type: s.auth.logon_type,
         })
         .collect();
     let manifest = Manifest::new(crate::local_host_name(), records);
@@ -992,6 +1025,94 @@ mod tests {
         assert_eq!(plan[0].action, ImportAction::Create);
         let report = execute_plan(&scheduler, &plan, false).unwrap();
         assert_eq!(report.created, vec!["\\A\\WithPw".to_string()]);
+    }
+
+    /// Regression : le mapping explicite (`--user-map`) doit aussi s'appliquer
+    /// aux taches TASK_LOGON_PASSWORD. Il etait ignore pour ce type de
+    /// connexion : le compte source restait inchange et le mot de passe du
+    /// compte cible (cle `NEWPC\\alice` du fichier de mots de passe) n'etait
+    /// jamais trouve, la tache restant bloquee « mot de passe requis ».
+    #[test]
+    fn password_task_uses_user_map_for_target_account_and_password() {
+        let (r, xml) = record(
+            "\\A\\WithPw",
+            LogonType::Password,
+            Some("OLDPC\\alice"),
+            "<Task>pw</Task>",
+        );
+        let (manifest, xmls) = manifest_and_xmls(vec![(r, xml)]);
+        let scheduler = MockScheduler::new(true);
+        let mut pf = HashMap::new();
+        pf.insert("newpc\\alice".to_string(), "s3cret".to_string());
+        let resolver = PasswordResolver::new(Some(pf), None, false);
+        let mut user_map = HashMap::new();
+        user_map.insert("OLDPC\\alice".to_string(), "NEWPC\\alice".to_string());
+        let options = ImportOptions {
+            conflict_policy: None,
+            skip_password_tasks: false,
+            user_map,
+            answers: None,
+            target_folder: None,
+        };
+        let plan = build_plan(
+            &scheduler,
+            &manifest,
+            &xmls,
+            &options,
+            &resolver,
+            &NullInteractor,
+        )
+        .unwrap();
+        assert_eq!(plan[0].action, ImportAction::Create);
+        assert_eq!(plan[0].target_user.as_deref(), Some("NEWPC\\alice"));
+        assert_eq!(plan[0].password(), Some("s3cret"));
+        let report = execute_plan(&scheduler, &plan, false).unwrap();
+        assert_eq!(report.created, vec!["\\A\\WithPw".to_string()]);
+        let auth = scheduler.get_task_auth_info("\\A\\WithPw").unwrap();
+        assert_eq!(auth.user_id.as_deref(), Some("NEWPC\\alice"));
+    }
+
+    /// Meme flux via le fichier de reponses, tel que decrit dans MIGRATION.md :
+    /// `user_map` mappe le compte source, `passwords` porte le secret du compte
+    /// **cible**.
+    #[test]
+    fn answer_file_maps_password_task_to_target_account() {
+        let (r, xml) = record(
+            "\\A\\WithPw",
+            LogonType::Password,
+            Some("SRV-2008R2\\svc_backup"),
+            "<Task>pw</Task>",
+        );
+        let (manifest, xmls) = manifest_and_xmls(vec![(r, xml)]);
+        let scheduler = MockScheduler::new(true);
+        let mut answers = AnswerFile::default();
+        answers.user_map.insert(
+            "SRV-2008R2\\svc_backup".to_string(),
+            "SRV-2022\\svc_backup".to_string(),
+        );
+        answers
+            .passwords
+            .insert("SRV-2022\\svc_backup".to_string(), "s3cret".to_string());
+        let resolver = PasswordResolver::new(None, Some(answers.passwords.clone()), false);
+        let options = ImportOptions {
+            conflict_policy: None,
+            skip_password_tasks: false,
+            user_map: HashMap::new(),
+            answers: Some(&answers),
+            target_folder: None,
+        };
+        let plan = build_plan(
+            &scheduler,
+            &manifest,
+            &xmls,
+            &options,
+            &resolver,
+            &NullInteractor,
+        )
+        .unwrap();
+        assert_eq!(plan[0].action, ImportAction::Create);
+        assert_eq!(plan[0].target_user.as_deref(), Some("SRV-2022\\svc_backup"));
+        assert_eq!(plan[0].password(), Some("s3cret"));
     }
 
     #[test]
@@ -1875,6 +1996,57 @@ mod tests {
         assert_eq!(
             sauvegardes.get("\\A").map(String::as_str),
             Some("<Task>vieux</Task>")
+        );
+    }
+
+    /// Regression : le manifeste du dossier d'annulation declarait
+    /// `logon_type: None` pour toutes les taches. Une tache TASK_LOGON_PASSWORD
+    /// ecrasee etait donc reimportee comme une tache sans secret (aucun mot de
+    /// passe demande, RegisterTask sans identifiants). Le compte et le type de
+    /// connexion d'origine sont desormais conserves.
+    #[test]
+    fn sauvegarde_undo_conserve_le_compte_et_le_type_de_connexion() {
+        let scheduler = MockScheduler::new(true).with_task(
+            "\\A",
+            MockTask {
+                xml: "<Task>vieux</Task>".to_string(),
+                user_id: Some("DOMAIN\\alice".to_string()),
+                logon_type: LogonType::Password,
+            },
+        );
+        let plan = plan_d_ecrasement(&scheduler);
+        let tmp = tempfile::tempdir().unwrap();
+        let undo = tmp.path().join("undo");
+        execute_plan_with_undo(&scheduler, &plan, false, Some(&undo)).unwrap();
+
+        let (manifest, xmls) = load_and_verify(&undo).expect("archive d'annulation");
+        let record = &manifest.tasks[0];
+        assert_eq!(record.logon_type, LogonType::Password);
+        assert_eq!(record.user_id.as_deref(), Some("DOMAIN\\alice"));
+
+        // Reimport du dossier d'annulation sans mot de passe : la tache est
+        // classee « mot de passe requis » au lieu d'etre ecrite sans secret.
+        let options = ImportOptions {
+            conflict_policy: Some(ConflictPolicy::Overwrite),
+            skip_password_tasks: false,
+            user_map: HashMap::new(),
+            answers: None,
+            target_folder: None,
+        };
+        let resolver = PasswordResolver::new(None, None, false);
+        let annulation = build_plan(
+            &scheduler,
+            &manifest,
+            &xmls,
+            &options,
+            &resolver,
+            &NullInteractor,
+        )
+        .unwrap();
+        assert!(
+            matches!(annulation[0].action, ImportAction::PasswordRequired { .. }),
+            "action inattendue : {:?}",
+            annulation[0].action
         );
     }
 

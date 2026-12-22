@@ -316,16 +316,29 @@ pub async fn list_tasks(state: AppStateRef<'_>, recursive: bool) -> Result<Vec<T
 /// dossier temporaire est supprimé, succès ou échec). Chiffré AES-256 si
 /// `zip_password` est non vide, Deflate seul sinon. Le mot de passe n'est
 /// jamais journalisé.
+///
+/// `hide_microsoft` exclut les tâches système `\Microsoft\` (case « Masquer
+/// les tâches Microsoft » de l'interface) : sans sélection ni motif
+/// d'inclusion, un export ne doit pas embarquer les tâches masquées.
 #[tauri::command]
 pub async fn export_tasks(
     state: AppStateRef<'_>,
     dir: String,
     include: Vec<String>,
     exclude: Vec<String>,
+    hide_microsoft: Option<bool>,
     zip_name: Option<String>,
     zip_password: Option<String>,
 ) -> Result<ExportSummaryView, String> {
-    export_tasks_impl(&state.log, &dir, include, exclude, zip_name, zip_password)
+    export_tasks_impl(
+        &state.log,
+        &dir,
+        include,
+        exclude,
+        hide_microsoft.unwrap_or(false),
+        zip_name,
+        zip_password,
+    )
 }
 
 /// Logique d'export (partagée entre la commande et les tests e2e réels).
@@ -334,19 +347,35 @@ fn export_tasks_impl(
     dir: &str,
     include: Vec<String>,
     exclude: Vec<String>,
+    hide_microsoft: bool,
     zip_name: Option<String>,
     zip_password: Option<String>,
 ) -> Result<ExportSummaryView, String> {
     let scheduler = make_scheduler()?;
+    let filter = export_filter(include, exclude, hide_microsoft);
     export_with(
         scheduler.as_ref(),
         log,
         dir,
-        include,
-        exclude,
+        &filter,
         zip_name,
         zip_password,
     )
+}
+
+/// Filtre d'export de l'interface : motifs inclus/exclus, plus l'exclusion
+/// `\Microsoft\*` quand la case « Masquer les tâches Microsoft » est cochée.
+fn export_filter(
+    include: Vec<String>,
+    exclude: Vec<String>,
+    hide_microsoft: bool,
+) -> PatternFilter {
+    let filter = PatternFilter::new(include, exclude);
+    if hide_microsoft {
+        filter.exclude_microsoft()
+    } else {
+        filter
+    }
 }
 
 /// Export sur un planificateur donné (commun à la commande, à l'interface et
@@ -361,8 +390,7 @@ fn export_with(
     scheduler: &dyn TaskSchedulerApi,
     log: &AppLog,
     dir: &str,
-    include: Vec<String>,
-    exclude: Vec<String>,
+    filter: &PatternFilter,
     zip_name: Option<String>,
     zip_password: Option<String>,
 ) -> Result<ExportSummaryView, String> {
@@ -398,7 +426,7 @@ fn export_with(
         log,
         out_dir,
         Path::new(dir),
-        &PatternFilter::new(include, exclude),
+        filter,
         safe_zip.as_deref(),
         zip_password.as_deref(),
     );
@@ -915,9 +943,13 @@ pub(crate) fn build_answers(decisions: Option<&ImportDecisions>) -> AnswerFile {
         answers.skip_tasks = d.skip_tasks.clone();
         answers.action_overrides = d.action_overrides.clone();
         for (path, decision) in &d.conflicts {
+            // « Laisser en attente » (chaîne vide) ou une valeur inconnue
+            // n'est pas transmise : le moteur laisse le conflit non résolu au
+            // lieu de l'ignorer en silence.
             let policy = match decision.as_str() {
                 "overwrite" => ConflictDecision::Overwrite,
-                _ => ConflictDecision::Skip,
+                "skip" => ConflictDecision::Skip,
+                _ => continue,
             };
             answers.conflict_decisions.insert(path.clone(), policy);
         }
@@ -1009,8 +1041,7 @@ mod export_archive_tests {
             &scheduler,
             &log,
             dest.path().to_str().expect("chemin utf-8"),
-            Vec::new(),
-            Vec::new(),
+            &PatternFilter::new(Vec::new(), Vec::new()),
             Some("sauvegarde.zip".to_string()),
             None,
         )
@@ -1064,8 +1095,7 @@ mod export_archive_tests {
             &scheduler,
             &log,
             dest.path().to_str().expect("chemin utf-8"),
-            Vec::new(),
-            Vec::new(),
+            &PatternFilter::new(Vec::new(), Vec::new()),
             None,
             None,
         )
@@ -1088,6 +1118,66 @@ mod export_archive_tests {
         assert!(summary.zip_path.is_none());
         assert!(!summary.zip_encrypted);
         assert_eq!(summary.exported.len(), 2);
+    }
+
+    /// Case « Masquer les tâches Microsoft » (cochée par défaut) : un export
+    /// sans sélection ni motif d'inclusion ne doit pas embarquer les tâches
+    /// système `\Microsoft\`. Décochée, elles redeviennent exportables.
+    #[test]
+    fn masquer_microsoft_exclut_les_taches_systeme_de_l_export() {
+        let logs = tempdir().expect("dossier de logs");
+        let log = AppLog::with_dir(logs.path().join("logs"));
+        let scheduler = sample_scheduler().with_task(
+            "\\Microsoft\\Windows\\Defrag\\ScheduledDefrag",
+            MockTask {
+                xml: "<Task>systeme</Task>".to_string(),
+                user_id: Some("SYSTEM".to_string()),
+                logon_type: LogonType::ServiceAccount,
+            },
+        );
+
+        let dest = tempdir().expect("dossier de destination");
+        let filtre_masque = export_filter(Vec::new(), Vec::new(), true);
+        let summary = export_with(
+            &scheduler,
+            &log,
+            dest.path().to_str().expect("chemin utf-8"),
+            &filtre_masque,
+            None,
+            None,
+        )
+        .expect("export avec taches Microsoft masquees");
+        assert_eq!(
+            summary.exported.len(),
+            2,
+            "seules les taches non systeme sont exportees : {:?}",
+            summary.exported
+        );
+        assert!(summary
+            .exported
+            .iter()
+            .all(|p| !p.starts_with("\\Microsoft\\")));
+        assert_eq!(
+            summary.skipped_by_filter, 1,
+            "la tache systeme est comptee comme ignoree par filtre"
+        );
+
+        let dest_complet = tempdir().expect("dossier de destination");
+        let filtre_complet = export_filter(Vec::new(), Vec::new(), false);
+        let summary = export_with(
+            &scheduler,
+            &log,
+            dest_complet.path().to_str().expect("chemin utf-8"),
+            &filtre_complet,
+            None,
+            None,
+        )
+        .expect("export complet");
+        assert_eq!(summary.exported.len(), 3);
+        assert!(summary
+            .exported
+            .iter()
+            .any(|p| p.starts_with("\\Microsoft\\")));
     }
 
     /// Preuve du seam archive : un export aux noms de taches piegeux (chemins
@@ -1128,8 +1218,7 @@ mod export_archive_tests {
             &scheduler,
             &log,
             dest.path().to_str().expect("chemin utf-8"),
-            Vec::new(),
-            Vec::new(),
+            &PatternFilter::new(Vec::new(), Vec::new()),
             Some("preuve.zip".to_string()),
             None,
         )
@@ -1185,8 +1274,7 @@ mod export_archive_tests {
             &scheduler,
             &log,
             dest.path().to_str().expect("chemin utf-8"),
-            Vec::new(),
-            Vec::new(),
+            &PatternFilter::new(Vec::new(), Vec::new()),
             Some("a...b".to_string()),
             None,
         )
@@ -1265,6 +1353,7 @@ mod e2e_tests {
             export_dir.to_str().unwrap(),
             tasks.clone(),
             vec![],
+            false,
             Some("e2e.zip".to_string()),
             Some(ZIP_PASSWORD.to_string()),
         )

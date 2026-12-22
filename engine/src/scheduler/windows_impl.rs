@@ -63,8 +63,15 @@ fn from_win_logon(l: TASK_LOGON_TYPE) -> LogonType {
 /// `CoUninitialize` provoque une violation d'acces a la fermeture du
 /// processus (STATUS_ACCESS_VIOLATION, observee lors des premiers tests
 /// reels sur machine Windows).
+///
+/// `com_initialized` retient si `CoInitializeEx` a reellement incremente le
+/// compteur COM du thread : `S_OK`/`S_FALSE` (deja initialise dans le meme
+/// mode) doivent etre equilibres par `CoUninitialize`, mais un echec
+/// (`RPC_E_CHANGED_MODE`, thread deja en mode MTA) ne doit **pas** etre
+/// desequilibre — sinon on deconnecte le COM d'un autre utilisateur du thread.
 pub struct WindowsScheduler {
     service: Option<ITaskService>,
+    com_initialized: bool,
 }
 
 impl WindowsScheduler {
@@ -72,23 +79,35 @@ impl WindowsScheduler {
     /// (CoCreateInstance + ITaskService::Connect sur le thread courant).
     pub fn connect() -> Result<Self> {
         unsafe {
-            // Erreur ignoree si deja initialise (RPC_E_CHANGED_MODE compris) : on
-            // laisse l'appelant realiser un seul CoInitializeEx par thread.
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            // Un echec (RPC_E_CHANGED_MODE : COM deja initialise dans un autre
+            // mode) est tolere : l'objet reste utilisable, mais on ne touchera
+            // pas au compteur COM dans `Drop`.
+            let com_initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
             let service: ITaskService =
                 CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER).map_err(|e| {
+                    if com_initialized {
+                        CoUninitialize();
+                    }
                     translate_hresult("CoCreateInstance(TaskScheduler)", e.code().0 as u32)
                 })?;
-            service
-                .Connect(
-                    &VARIANT::default(),
-                    &VARIANT::default(),
-                    &VARIANT::default(),
-                    &VARIANT::default(),
-                )
-                .map_err(|e| translate_hresult("ITaskService::Connect", e.code().0 as u32))?;
+            if let Err(e) = service.Connect(
+                &VARIANT::default(),
+                &VARIANT::default(),
+                &VARIANT::default(),
+                &VARIANT::default(),
+            ) {
+                drop(service);
+                if com_initialized {
+                    CoUninitialize();
+                }
+                return Err(translate_hresult(
+                    "ITaskService::Connect",
+                    e.code().0 as u32,
+                ));
+            }
             Ok(WindowsScheduler {
                 service: Some(service),
+                com_initialized,
             })
         }
     }
@@ -156,9 +175,12 @@ impl Drop for WindowsScheduler {
     fn drop(&mut self) {
         unsafe {
             // Libere ITaskService pendant que COM est encore initialise,
-            // puis deinitialise COM (voir commentaire sur le struct).
+            // puis deinitialise COM si (et seulement si) `connect` l'a
+            // initialise (voir commentaire sur le struct).
             drop(self.service.take());
-            CoUninitialize();
+            if self.com_initialized {
+                CoUninitialize();
+            }
         }
     }
 }
@@ -310,7 +332,7 @@ impl TaskSchedulerApi for WindowsScheduler {
 /// tierce publiee, meme approche a l'identique) : `OpenProcessToken` attend
 /// un `TOKEN_ACCESS_MASK`, pas directement la constante `TOKEN_QUERY`.
 pub fn is_elevated() -> bool {
-    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ACCESS_MASK, TOKEN_ELEVATION, TOKEN_QUERY,
     };
@@ -337,6 +359,9 @@ pub fn is_elevated() -> bool {
             &mut ret_len,
         )
         .is_ok();
+        // Le jeton ouvert par OpenProcessToken doit etre referme, meme en cas
+        // d'echec de GetTokenInformation.
+        let _ = CloseHandle(token);
         ok && elevation.TokenIsElevated != 0
     }
 }

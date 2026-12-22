@@ -232,10 +232,19 @@ $("btn-export").addEventListener("click", async () => {
     const includePatterns = parse("include");
     const excludePatterns = parse("exclude");
 
+    // « Masquer les tâches Microsoft » vaut aussi pour l'export sans
+    // sélection : une tâche masquée n'est jamais exportée (le backend
+    // applique l'exclusion \Microsoft\* correspondante).
+    const hideMicrosoft = $("hide-microsoft").checked;
     if (selected.length === 0 && includePatterns.length === 0) {
       const ok = await askConfirm(
-        "Aucune tâche sélectionnée : toutes les tâches seront exportées. Continuer ?",
-        { title: "Export de toutes les tâches", okLabel: "Exporter" }
+        hideMicrosoft
+          ? "Aucune tâche sélectionnée : toutes les tâches affichées (hors tâches Microsoft masquées) seront exportées. Continuer ?"
+          : "Aucune tâche sélectionnée : toutes les tâches seront exportées. Continuer ?",
+        {
+          title: hideMicrosoft ? "Export des tâches affichées" : "Export de toutes les tâches",
+          okLabel: "Exporter",
+        }
       );
       if (!ok) return;
     }
@@ -258,6 +267,7 @@ $("btn-export").addEventListener("click", async () => {
       dir,
       include,
       exclude: excludePatterns,
+      hideMicrosoft,
       zipName: zipEnabled ? $("zip-name").value.trim() || null : null,
       zipPassword: zipPassword || null,
     });
@@ -542,32 +552,51 @@ function buildResolutionControls(item) {
     wrap.appendChild(label);
   };
 
-  switch (item.actionKind) {
-    case "conflict": {
-      const sel = document.createElement("select");
-      const opts = [
-        ["skip", "Conserver l'existante (recommandé)"],
-        ["overwrite", "Écraser par la version importée"],
-        ["", "Laisser en attente"],
-      ];
-      for (const [value, label] of opts) {
-        const o = document.createElement("option");
-        o.value = value;
-        o.textContent = label;
-        sel.appendChild(o);
-      }
-      sel.value = decisions.conflicts[item.path] !== undefined ? decisions.conflicts[item.path] : "skip";
-      sel.addEventListener("change", () => {
-        if (sel.value === "") {
-          delete decisions.conflicts[item.path];
-        } else {
-          decisions.conflicts[item.path] = sel.value;
-        }
-        setStatus(`Conflit « ${item.path} » : ${sel.options[sel.selectedIndex].text}.`);
-      });
-      wrap.appendChild(sel);
-      break;
+  // Sélecteur de conflit : affiché pour une ligne en conflit, mais aussi pour
+  // toute tâche qui porte déjà une décision de conflit (« Mettre à jour »,
+  // « Sautée »…). Sans cela, après « Re-planifier », la ligne changeait
+  // d'action et le sélecteur disparaissait : impossible de passer de
+  // « Conserver » à « Écraser » sans recharger l'interface.
+  const addConflictSelect = () => {
+    const sel = document.createElement("select");
+    const opts = [
+      ["skip", "Conserver l'existante (recommandé)"],
+      ["overwrite", "Écraser par la version importée"],
+      ["", "Laisser en attente"],
+    ];
+    for (const [value, label] of opts) {
+      const o = document.createElement("option");
+      o.value = value;
+      o.textContent = label;
+      sel.appendChild(o);
     }
+    // La valeur affichée fait foi : sans décision explicite, le select montre
+    // « Conserver l'existante (recommandé) » et cette décision est enregistrée
+    // immédiatement (sinon elle n'était envoyée qu'après un changement).
+    if (decisions.conflicts[item.path] === undefined) {
+      decisions.conflicts[item.path] = "skip";
+    }
+    sel.value = decisions.conflicts[item.path];
+    sel.addEventListener("change", () => {
+      // « Laisser en attente » est conservé tel quel (chaîne vide) : le
+      // backend ne transmet pas cette décision au moteur.
+      decisions.conflicts[item.path] = sel.value;
+      setStatus(
+        `Conflit « ${item.path} » : ${sel.options[sel.selectedIndex].text}.` +
+          (sel.value === "" ? "" : " « Re-planifier » pour actualiser le plan.")
+      );
+    });
+    wrap.appendChild(sel);
+  };
+
+  if (item.actionKind === "conflict" || decisions.conflicts[item.path] !== undefined) {
+    addConflictSelect();
+  }
+
+  switch (item.actionKind) {
+    case "conflict":
+      // Le sélecteur de conflit ci-dessus suffit.
+      break;
     case "user_unmapped": {
       const input = document.createElement("input");
       input.type = "text";
@@ -610,12 +639,17 @@ function buildResolutionControls(item) {
     case "target_duplicate":
       wrap.appendChild(document.createTextNode("Changer le dossier cible"));
       break;
+    case "skipped":
+      // Un saut coché dans l'interface reste décochable après « Re-planifier ».
+      if (skipSet.has(item.path)) addSkipToggle();
+      else if (wrap.childElementCount === 0) wrap.appendChild(document.createTextNode("—"));
+      break;
     case "create":
     case "update":
       addSkipToggle();
       break;
     default:
-      wrap.appendChild(document.createTextNode("—"));
+      if (wrap.childElementCount === 0) wrap.appendChild(document.createTextNode("—"));
   }
   addActionEditControl(item, wrap);
   return wrap;
@@ -708,20 +742,24 @@ function openActionEditor(item, wrap) {
     : null;
 
   applyBtn.addEventListener("click", async () => {
-    // Seuls les champs dont la valeur change sont transmis : `null`/absent
-    // signifie « inchangé » pour le moteur, ce qui limite la réécriture du
-    // XML au strict nécessaire.
-    const override = {};
+    // Le formulaire affiche les valeurs déjà surchargées (celles du plan) :
+    // on repart de la surcharge existante et on ne remplace que les champs
+    // réellement modifiés ici. Sans cela, une seconde édition (ajouter des
+    // arguments après avoir changé le programme) écrasait la surcharge
+    // précédente et rétablissait l'ancienne valeur du programme.
+    const override = { ...(decisions.actionOverrides[item.path] || {}) };
+    let touched = false;
     const collect = (key, input, previous) => {
       const value = input.value.trim();
-      if (value !== previous.trim()) override[key] = value;
+      if (value === previous.trim()) return;
+      touched = true;
+      override[key] = value;
     };
     collect("command", inCommand, current.command);
     collect("arguments", inArguments, current.arguments);
     collect("workingDirectory", inWorkingDir, current.workingDirectory);
 
-    const changed = Object.keys(override).length > 0;
-    if (changed) {
+    if (Object.keys(override).length > 0) {
       decisions.actionOverrides[item.path] = override;
     } else {
       delete decisions.actionOverrides[item.path];
@@ -729,7 +767,7 @@ function openActionEditor(item, wrap) {
     const ok = await loadPlan();
     if (ok) {
       setStatus(
-        changed
+        touched
           ? `Action de « ${item.path} » modifiée — plan actualisé.`
           : `Action de « ${item.path} » inchangée.`,
         "success"
@@ -768,6 +806,21 @@ async function runImport(dryRun) {
     return;
   }
   try {
+    // Les mots de passe sont mémorisés au fil de la frappe (événement
+    // `change`) ; on resynchronise les champs renseignés du plan courant pour
+    // qu'une saisie pas encore validée soit prise en compte par le backend.
+    // Un champ vide n'est pas envoyé : plusieurs tâches peuvent partager le
+    // même compte, et un champ vide effacerait le secret saisi dans l'autre.
+    const parCompte = new Map();
+    for (const [path, input] of passwordInputs) {
+      const item = plan.find((i) => i.path === path);
+      if (item && item.targetUser && input.value) {
+        parCompte.set(item.targetUser, input.value);
+      }
+    }
+    for (const [user, password] of parCompte) {
+      await invoke("import_set_password", { user, password });
+    }
     // Import réel sans admin : le backend lance un processus administrateur
     // temporaire (invite UAC) — l'interface reste ouverte.
     setStatus(dryRun ? "Simulation en cours…" : "Import en cours… (demande d'élévation UAC le cas échéant)");
@@ -802,8 +855,8 @@ function renderReport(report, dryRun) {
   box.appendChild(title);
 
   const sections = [
-    ["Créées", report.created, "report-ok"],
-    ["Mises à jour", report.updated, "report-ok"],
+    [dryRun ? "Seraient créées" : "Créées", report.created, "report-ok"],
+    [dryRun ? "Seraient mises à jour" : "Mises à jour", report.updated, "report-ok"],
     ["Ignorées", report.skipped, ""],
     ["Bloquées", report.blocked.map(([p, r]) => `${p} — ${r}`), "report-warn"],
     ["Échecs", report.failed.map(([p, r]) => `${p} — ${r}`), "report-err"],
@@ -871,6 +924,7 @@ $("btn-fill-same-password").addEventListener("click", async () => {
 $("btn-clear-pw").addEventListener("click", async () => {
   try {
     await invoke("import_clear_passwords");
+    for (const input of passwordInputs.values()) input.value = "";
     setStatus("Mots de passe mémorisés effacés.", "success");
   } catch (e) {
     showError(e);
@@ -882,6 +936,7 @@ $("btn-clear-pw").addEventListener("click", async () => {
 // ---------------------------------------------------------------------------
 
 let logSeq = -1; // curseur : dernière séquence connue (voir pollLogs)
+let logsPolling = false;
 
 function appendLogLine(line) {
   const view = $("log-view");
@@ -893,6 +948,10 @@ function appendLogLine(line) {
 }
 
 async function pollLogs() {
+  // Un appel précédent encore en cours (IPC lent) : on saute ce tour pour
+  // ne pas redemander le même curseur et afficher les lignes en double.
+  if (logsPolling) return;
+  logsPolling = true;
   try {
     const page = await invoke("get_logs", { afterSeq: logSeq + 1 });
     for (const line of page.lines) {
@@ -904,6 +963,8 @@ async function pollLogs() {
     }
   } catch (e) {
     /* silencieux : le poll ne doit jamais casser l'interface */
+  } finally {
+    logsPolling = false;
   }
 }
 

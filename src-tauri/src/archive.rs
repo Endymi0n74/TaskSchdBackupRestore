@@ -156,7 +156,23 @@ pub fn unzip_verified(
         ));
     }
     let staging = temp_dir_for(dest_dir);
-    let _ = fs::create_dir_all(&staging);
+    // Un dossier temporaire resté d'une extraction interrompue (plantage) ne
+    // doit pas contaminer celle-ci : ses fichiers seraient promus avec
+    // l'extraction. On repart d'un dossier vide.
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(|e| {
+            format!(
+                "nettoyage du dossier temporaire {} impossible : {e}",
+                staging.display()
+            )
+        })?;
+    }
+    fs::create_dir_all(&staging).map_err(|e| {
+        format!(
+            "création du dossier temporaire {} impossible : {e}",
+            staging.display()
+        )
+    })?;
 
     let (extracted, ignored) = match extract_all(zip_path, &staging, password) {
         Ok(counts) => counts,
@@ -407,6 +423,31 @@ mod tests {
         // Le dossier temporaire a été nettoyé.
         let staging = temp_dir_for(&dest);
         assert!(!staging.exists(), "le dossier temporaire doit être nettoyé");
+    }
+
+    /// Un dossier temporaire orphelin (extraction précédente interrompue)
+    /// ne doit pas être réutilisé tel quel : ses fichiers ne doivent pas se
+    /// retrouver dans la destination finale.
+    #[test]
+    fn dossier_temporaire_orphelin_ne_pollue_pas_l_extraction() {
+        let log = test_log();
+        let src = tempfile::tempdir().unwrap();
+        sample_export(src.path());
+        let out = tempfile::tempdir().unwrap();
+        let zip_path = out.path().join("export.zip");
+        zip_dir(&log, src.path(), &zip_path, None).unwrap();
+
+        let dest = out.path().join("extracted");
+        let staging = temp_dir_for(&dest);
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("Orphelin.xml"), "<Task>orphelin</Task>").unwrap();
+
+        unzip_verified(&log, &zip_path, &dest, None).unwrap();
+        assert!(dest.join("Backup__Nightly.xml").exists());
+        assert!(
+            !dest.join("Orphelin.xml").exists(),
+            "un fichier du dossier temporaire orphelin ne doit pas être promu"
+        );
     }
 
     #[test]

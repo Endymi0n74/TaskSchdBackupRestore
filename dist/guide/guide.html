@@ -621,7 +621,7 @@ TaskSchdBackupRestore.exe import D:\sauvegardes\export-2026-10-07 --skip-passwor
 TaskSchdBackupRestore.exe import D:\sauvegardes\export-2026-10-07 --conflict-policy overwrite   <span class="c">:: écraser</span>
 TaskSchdBackupRestore.exe import D:\sauvegardes\export-2026-10-07 --conflict-policy skip        <span class="c">:: conserver l'existant</span>
 
-<span class="c">:: réponses "oui" par défaut + fichier de réponses JSON (chemins, mapping, mots de passe)</span>
+<span class="c">:: mode non interactif (aucune question) + fichier de réponses JSON (chemins, mapping, mots de passe)</span>
 TaskSchdBackupRestore.exe import D:\sauvegardes\export-2026-10-07 --yes --answer-file reponses.json
 
 <span class="c">:: forcer les questions sur un terminal même avec un fichier de réponses</span>

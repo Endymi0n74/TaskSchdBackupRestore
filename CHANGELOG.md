@@ -1,5 +1,64 @@
 # Changelog
 
+## Non publié
+
+### Corrections
+
+- **Mapping utilisateur des tâches à mot de passe** : `--user-map` et le
+  `user_map` du fichier de réponses s'appliquent désormais aussi aux tâches
+  `TASK_LOGON_PASSWORD` ; le mot de passe est cherché pour le compte cible
+  (`NEWPC\user=...`). Le compte source restait auparavant inchangé et la
+  tâche bloquait en « Mot de passe requis ».
+- **Invite de mot de passe** : en mode interactif, l'invite n'est plus posée
+  quand le fichier de mots de passe ou le fichier de réponses fournit déjà
+  le secret (l'ancien `.or(...)` évaluait l'invite dans tous les cas, une
+  fois par tâche).
+- **Précédence des mots de passe** : `--password-file` prime sur les
+  `passwords` du fichier de réponses, comme `--user-map` prime sur son
+  `user_map`.
+- **Archive d'annulation** : son manifeste conserve le compte et le type de
+  connexion de la tâche écrasée (au lieu de `None`) ; une tâche à mot de
+  passe redevient « Mot de passe requis » à la réimportation, comme dans
+  toute archive.
+- **Extraction ZIP** : un dossier temporaire laissé par une extraction
+  interrompue est supprimé avant l'extraction (ses fichiers ne peuvent plus
+  être promus dans la destination).
+- **COM / jeton** : `WindowsScheduler` n'appelle `CoUninitialize` que si
+  `CoInitializeEx` a réussi (chemins d'erreur de `connect` compris) ; le
+  jeton ouvert par `is_elevated` est refermé (`CloseHandle`).
+- **`--yes`** : l'aide et la documentation décrivent le comportement réel
+  (mode non interactif : aucune question, les cas non résolus restent
+  bloqués) ; la mention du guide est alignée.
+
+### Interface
+
+- **Export et tâches Microsoft** : « Masquer les tâches Microsoft » exclut
+  désormais les tâches `\Microsoft\` de l'export sans sélection ni motif
+  d'inclusion (le backend applique `PatternFilter::exclude_microsoft`),
+  conformément au guide ; décochée, elles redeviennent exportables.
+- **Conflits** : la décision affichée par défaut (« Conserver l'existante
+  (recommandé) ») est enregistrée immédiatement, et le sélecteur reste
+  disponible après « Re-planifier » (ligne « Sautée » ou « Mettre à jour »)
+  pour passer à « Écraser » ou revenir en arrière ; « Laisser en attente »
+  ne transmet aucune décision au moteur. Une tâche « Sautée » par la case
+  « Sauter » garde sa case décochable.
+- **Édition de l'action** : une seconde édition conserve les champs déjà
+  surchargés (ajouter des arguments après avoir changé le programme ne
+  rétablit plus l'ancien programme).
+- **Rapport de simulation** : libellés « Seraient créées » / « Seraient
+  mises à jour ».
+- **Mots de passe** : les champs renseignés sont resynchronisés avant
+  « Simuler » / « Importer » (sans qu'un champ vide efface le secret d'un
+  compte partagé) et vidés par « Effacer les mots de passe ».
+- **Logs** : le rafraîchissement périodique saute un tour si l'appel
+  précédent est encore en cours (plus de lignes en double).
+- Le fichier de réponses temporaire de l'élévation est supprimé même si
+  l'exécutable courant est introuvable.
+
+### Documentation
+
+- Guide PDF régénéré (formulation de `--yes`).
+
 ## 1.4.0 — 2026-11-11
 
 ### Corrections

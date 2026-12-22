@@ -61,7 +61,7 @@ pub enum Command {
         #[arg(long)]
         interactive: bool,
 
-        /// Repond "oui" par defaut aux questions non bloquantes.
+        /// Mode non interactif : ne pose aucune question (les cas non resolus restent bloques).
         #[arg(long)]
         yes: bool,
 

@@ -55,7 +55,7 @@ impl Interactor for TtyInteractor {
         loop {
             let answer = Self::ask_line(&format!(
                 "Conflit sur '{task_path}' (deja presente et differente). \
-                 [o]verwrite / [s]kip / [?] revoir le detail : "
+                 [o]verwrite / [s]kip : "
             ))?;
             match answer.to_lowercase().as_str() {
                 "o" | "overwrite" => return Some(ConflictPolicy::Overwrite),

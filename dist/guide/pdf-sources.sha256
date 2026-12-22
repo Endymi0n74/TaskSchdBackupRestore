@@ -2,5 +2,5 @@
 # Ne pas editer a la main : modifier les sources, puis
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\guide-pdf.ps1 -Action Build
 # <sha256 des sources>  <PDF livre>
-dde61aba07fea9c2b29d73eb47bc65f0c0a02a28b64f4f26a460261691ecfb8f  dist/Guide-TaskSchdBackupRestore.pdf
+47661c6b8834e816730dc347cb55bac3c21ff13b4572dfe0cd282a0454a68285  dist/Guide-TaskSchdBackupRestore.pdf
 b4ec7323395169bf00f4719bd58ed320a02c00ef4e0d48ee8e5f433e6892b444  dist/Memo-motifs.pdf
