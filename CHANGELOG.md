@@ -1,6 +1,6 @@
 # Changelog
 
-## Non publié
+## 1.4.0 — 2026-12-22 (mise à jour)
 
 ### Corrections
 
