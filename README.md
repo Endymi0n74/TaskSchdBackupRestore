@@ -181,7 +181,6 @@ palettes vivent dans `ui/themes/` et `ui/index.html` n'en active qu'une :
 | Feuillet | Rôle |
 |---|---|
 | [`ui/themes/legacy.css`](ui/themes/legacy.css) | **thème publié** — palette historique, active par défaut |
-| [`ui/themes/navy.css`](ui/themes/navy.css) | variante locale (bleu marine / orange), non publiée |
 
 ```powershell
 # Variante locale dans l'interface (puis recompiler pour l'embarquer)
