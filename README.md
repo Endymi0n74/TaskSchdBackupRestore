@@ -183,8 +183,6 @@ palettes vivent dans `ui/themes/` et `ui/index.html` n'en active qu'une :
 | [`ui/themes/legacy.css`](ui/themes/legacy.css) | **thème publié** — palette historique, active par défaut |
 
 ```powershell
-# Variante locale dans l'interface (puis recompiler pour l'embarquer)
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\select-theme.ps1 -Action Set -Theme navy
 
 # Thème actif
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\select-theme.ps1 -Action Status
